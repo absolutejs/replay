@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/replay",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "Session replay for the AbsoluteJS observability stack. A tiny recorder that lazy-loads @rrweb/record, chunks DOM recordings, and uploads them via a pluggable transport (@absolutejs/blob), privacy-masking by default. Plus chunk assembly + a framework-agnostic player through the optional rrweb peer. Stamps a replayId for @absolutejs/beacon to cross-link errors to the exact session.",
   "repository": {
     "type": "git",

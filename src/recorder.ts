@@ -165,6 +165,16 @@ export type RecorderOptions = {
   clock?: () => number;
   /** Hook for upload / recorder failures (best-effort; never throws to the app). */
   onError?: (error: unknown) => void;
+  /** Observe startup phases without retaining DOM content. Hook failures are isolated. */
+  onStartupTiming?: (timing: RecorderStartupTiming) => void;
+};
+
+/** Bounded startup timings; durations are wall time, not exclusive CPU time. */
+export type RecorderStartupTiming = {
+  phase: "module-load" | "record-call" | "first-snapshot";
+  startedAt: number;
+  durationMs: number;
+  outcome: "completed" | "failed";
 };
 
 export type Recorder = {
@@ -219,6 +229,24 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   let lastTimestamp = startedAt;
   let stopFn: (() => void) | undefined;
   let stopped = false;
+  let recordStartedAt: number | undefined;
+  let firstSnapshotObserved = false;
+  const timing = (
+    phase: RecorderStartupTiming["phase"],
+    startedAt: number,
+    outcome: RecorderStartupTiming["outcome"] = "completed",
+  ) => {
+    try {
+      options.onStartupTiming?.({
+        phase,
+        startedAt,
+        durationMs: Math.max(0, performance.now() - startedAt),
+        outcome,
+      });
+    } catch {
+      // Observability must not prevent recording or surface an unhandled rejection.
+    }
+  };
 
   const flush = async (): Promise<void> => {
     if (buffer.length === 0) return;
@@ -241,6 +269,14 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   };
 
   const emit = (event: ReplayEvent): void => {
+    if (
+      event.type === 2 &&
+      !firstSnapshotObserved &&
+      recordStartedAt !== undefined
+    ) {
+      firstSnapshotObserved = true;
+      timing("first-snapshot", recordStartedAt);
+    }
     buffer.push(event);
     lastTimestamp = event.timestamp;
     if (buffer.length >= chunkMaxEvents) void flush();
@@ -261,15 +297,31 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
 
   const start = (record: RrwebRecord): void => {
     if (stopped) return;
+    recordStartedAt = performance.now();
     try {
       stopFn = record(config) ?? undefined;
+      timing("record-call", recordStartedAt);
     } catch (error) {
+      timing("record-call", recordStartedAt, "failed");
       onError(error);
     }
   };
 
   if (options.record !== undefined) start(options.record);
-  else loadRrwebRecord().then(start).catch(onError);
+  else {
+    const loadStartedAt = performance.now();
+    loadRrwebRecord()
+      .then((record) => {
+        if (stopped) return;
+        timing("module-load", loadStartedAt);
+        start(record);
+      })
+      .catch((error) => {
+        if (stopped) return;
+        timing("module-load", loadStartedAt, "failed");
+        onError(error);
+      });
+  }
 
   const timer = setInterval(() => {
     void flush();

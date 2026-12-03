@@ -1,5 +1,20 @@
 {
 	"contract": 1,
 	"name": "@absolutejs/replay",
-	"releases": []
+	"releases": [
+		{
+			"changes": [
+				{
+					"kind": "added",
+					"summary": "Expose isolated startup phase timings for module loading, recorder startup, and first snapshot without recording DOM content",
+					"symbols": [
+						"RecorderStartupTiming",
+						"RecorderOptions"
+					]
+				}
+			],
+			"date": "2026-12-03",
+			"version": "0.4.0"
+		}
+	]
 }
