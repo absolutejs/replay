@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "changed",
+					"summary": "License: production use depends on good standing under any commercial agreement with the Licensor, and the license gains a termination clause with a 30-day cure period"
+				}
+			],
+			"date": "2026-12-09",
+			"version": "0.4.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Expose isolated startup phase timings for module loading, recorder startup, and first snapshot without recording DOM content",
 					"symbols": [
