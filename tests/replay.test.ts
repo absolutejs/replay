@@ -70,8 +70,8 @@ describe("recorder bundle", () => {
         external: [
           "@absolutejs/manifest",
           "@absolutejs/manifest/*",
-          "@sinclair/typebox",
-          "@sinclair/typebox/*",
+          "typebox",
+          "typebox/*",
           "rrweb",
           "rrweb/*",
         ],

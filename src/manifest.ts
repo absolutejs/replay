@@ -1,5 +1,5 @@
 import { defineManifest } from "@absolutejs/manifest";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import type { RecorderOptions } from "./recorder";
 
 const MAX_CHUNK_EVENTS = 10000;
