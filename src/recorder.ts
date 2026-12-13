@@ -390,6 +390,9 @@ export type ReplayControllerOptions = {
   maxBatchBytes?: number;
   /** Max bytes for the keepalive unload tail (stay under the ~64KB cap). Default 55000. */
   maxTailBytes?: number;
+  /** Treat HTTP 202 as final only when the endpoint guarantees durable queueing.
+   * By default a 202 keeps the batch in the ring for the next flush. */
+  acknowledgeAccepted?: boolean;
   /** Maximum replay batches uploaded at once. Default 2. */
   maxUploadConcurrency?: number;
   /** Deadline for each replay batch attempt. Default 10000ms. */
@@ -611,6 +614,12 @@ export const createReplayController = (
           method: "POST",
           signal: AbortSignal.timeout(uploadTimeoutMs),
         });
+        // A pending write may still fail. Avoid an immediate retry storm while
+        // the server is working, but keep these sequences for the next flush.
+        if (response.status === 202 && !options.acknowledgeAccepted) {
+          lastError = new Error("Replay persistence pending");
+          break;
+        }
         if (response.ok) return;
         lastError = new Error(`replay ingest responded ${response.status}`);
         if (

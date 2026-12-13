@@ -102,7 +102,7 @@ createReplayController(options) => ReplayController
 //   options: endpoint, project, release?, environment?, maxRingChunks?,
 //            flushThrottleMs?, maxBatchBytes?, maxTailBytes?,
 //            maxUploadConcurrency? (2), uploadTimeoutMs? (10000),
-//            persistSessionKey?, recorder?, fetch?
+//            persistSessionKey?, acknowledgeAccepted? (false), recorder?, fetch?
 
 assembleReplay(chunks) => ReplayEvent[]              // sort by seq, flatten
 createReplayPlayer({ target, events, Replayer?, autoplay?, speed? }) => Promise<ReplayPlayer>
@@ -110,6 +110,15 @@ createReplayPlayer({ target, events, Replayer?, autoplay?, speed? }) => Promise<
 
 SSR-safe: imported without a DOM, `createRecorder` returns a no-op handle (with
 a valid `replayId`/`manifest`).
+
+## Upload acknowledgments
+
+Return HTTP 204 after committing a batch. HTTP 202 keeps the batch in the
+bounded in-memory buffer for the next flush. Other successful responses
+acknowledge the batch. Deduplicate retries by replay ID and chunk sequence.
+Set `acknowledgeAccepted: true` only if a 202 guarantees a durable queue has
+taken responsibility for the write. Buffer eviction and page exits can
+still lose unconfirmed chunks.
 
 ## License
 

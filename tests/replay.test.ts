@@ -281,10 +281,30 @@ describe("createRecorder", () => {
 });
 
 describe("createReplayController", () => {
-  test("drops acknowledged chunks instead of uploading them again", async () => {
+  test("keeps an accepted batch until the endpoint confirms persistence", async () => {
     const { record, state } = fakeRecorder();
     let requests = 0;
     const controller = createReplayController({
+      endpoint: "/ingest/replay",
+      project: "web",
+      recorder: { chunkMaxEvents: 1, record },
+      fetch: async () =>
+        new Response(null, { status: ++requests === 1 ? 202 : 204 }),
+    });
+    state.emit!(event(1));
+    await controller.flush();
+    expect(requests).toBe(1);
+    await controller.flush();
+    expect(requests).toBe(2);
+    await controller.flush();
+    expect(requests).toBe(2);
+  });
+
+  test("durable queues can explicitly acknowledge 202 responses", async () => {
+    const { record, state } = fakeRecorder();
+    let requests = 0;
+    const controller = createReplayController({
+      acknowledgeAccepted: true,
       fetch: async () => {
         requests += 1;
 
@@ -308,7 +328,7 @@ describe("createReplayController", () => {
       fetch: async () => {
         requests += 1;
 
-        return new Response(null, { status: healthy ? 202 : 400 });
+        return new Response(null, { status: healthy ? 204 : 400 });
       },
       project: "web",
       recorder: { chunkMaxEvents: 1, record },
@@ -339,7 +359,7 @@ describe("createReplayController", () => {
         await gate;
         active -= 1;
 
-        return new Response(null, { status: 202 });
+        return new Response(null, { status: 204 });
       },
       maxBatchBytes: 1,
       maxUploadConcurrency: 2,
@@ -367,7 +387,7 @@ describe("createReplayController", () => {
       fetch: async (_input, init) => {
         signal = init?.signal;
 
-        return new Response(null, { status: 202 });
+        return new Response(null, { status: 204 });
       },
       project: "web",
       recorder: { chunkMaxEvents: 1, record },
