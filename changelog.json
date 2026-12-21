@@ -5,6 +5,21 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "createRecorder dropped a chunk whose upload failed, leaving a gap in the replay. A failed chunk now stays queued (up to maxPendingChunks, default 20) and is retried with backoff, from chunkIntervalMs doubling to 60 s, on the next flush. It keeps its seq, so storage, idempotent on (replayId, seq), skips one that was in fact stored. An explicit flush() or stop() retries at once",
+					"symbols": [
+						"createRecorder",
+						"RecorderOptions",
+						"Recorder"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.6.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Keep incident events during uploads and cooldowns, bound unload payloads and locate incident activity in playback.",
 					"symbols": [
