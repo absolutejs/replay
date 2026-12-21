@@ -5,6 +5,20 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Keep incident events during uploads and cooldowns, bound unload payloads and locate incident activity in playback.",
+					"symbols": [
+						"createReplayController",
+						"replayIncidentWindow"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.6.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Return HTTP 204 after persistence or set acknowledgeAccepted to true for a durable queue that acknowledges with HTTP 202.",

@@ -554,7 +554,14 @@ export const createReplayController = (
   const doFetch = options.fetch ?? globalThis.fetch;
 
   const ring: ReplayChunk[] = [];
-  let lastFlush = 0;
+  type Capture = { through: number; manifest: ReplayManifest };
+  let lastFlush = -Infinity;
+  let stopped = false;
+  let activeThrough = -1;
+  let queued: Capture | undefined;
+  let trailing: Capture | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const encoder = new TextEncoder();
   let activeFlush: Promise<void> | null = null;
   // True once a report/error/unload made this session worth keeping.
   let sessionMatters = false;
@@ -576,7 +583,7 @@ export const createReplayController = (
       if (persistKey !== undefined && typeof window !== "undefined") {
         writePersistedSession(persistKey, {
           nextSeq: chunk.seq + 1,
-          replayId: recorder.replayId,
+          replayId: chunk.replayId,
         });
       }
     },
@@ -606,6 +613,7 @@ export const createReplayController = (
     for (let attempt = 0; attempt < UPLOAD_BACKOFFS_MS.length; attempt += 1) {
       const backoff = UPLOAD_BACKOFFS_MS[attempt] ?? 0;
       if (backoff > 0) await delay(backoff);
+      if (stopped) return;
       try {
         const response = await doFetch(options.endpoint, {
           body,
@@ -636,11 +644,8 @@ export const createReplayController = (
     throw lastError ?? new Error("replay upload failed");
   };
 
-  const runFlush = async (): Promise<void> => {
-    await recorder.flush();
-    if (ring.length === 0) return;
-    const manifest = recorder.manifest();
-    const snapshot = [...ring];
+  const runFlush = async ({ through, manifest }: Capture): Promise<void> => {
+    const snapshot = ring.filter((chunk) => chunk.seq <= through);
     const batches = batchByBytes(snapshot.map(toWire), maxBatchBytes);
     const results = await mapConcurrent(
       batches,
@@ -666,47 +671,94 @@ export const createReplayController = (
           ring.splice(index, 1);
         }
       }
-      lastFlush = Date.now();
     }
   };
 
-  const flush = async (): Promise<string | null> => {
-    if (typeof window === "undefined") return null;
-    sessionMatters = true;
-    // One transport flush per controller. Callers that race (report + beacon +
-    // visibility event) share the same promise instead of replaying the ring in
-    // parallel and starving application requests on the browser connection.
-    activeFlush ??= runFlush().finally(() => {
-      activeFlush = null;
-    });
-    await activeFlush;
+  // The recorder calls our synchronous ring upload before its first await.
+  // Seal at signal time so a delayed upload excludes subsequent activity.
+  const capture = (): Capture => {
+    void recorder.flush();
+    return { through: ring.at(-1)?.seq ?? -1, manifest: recorder.manifest() };
+  };
 
+  const drain = async (): Promise<void> => {
+    try {
+      while (queued && !stopped) {
+        const next = queued;
+        queued = undefined;
+        activeThrough = next.through;
+        await runFlush(next);
+      }
+    } finally {
+      activeThrough = -1;
+      activeFlush = null;
+    }
+  };
+
+  const submit = (request: Capture) => {
+    lastFlush = Date.now();
+    if (request.through > activeThrough) {
+      queued = request;
+      activeFlush ??= drain();
+    }
+    return activeFlush;
+  };
+
+  const cancelTrailing = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    trailing = undefined;
+  };
+
+  const flush = async (): Promise<string | null> => {
+    if (stopped || typeof window === "undefined") return null;
+    sessionMatters = true;
+    cancelTrailing();
+    await submit(capture());
     return recorder.replayId;
   };
 
   const flushThrottled = (): void => {
-    if (Date.now() - lastFlush < throttleMs) return;
-    lastFlush = Date.now();
-    void flush();
+    if (stopped || typeof window === "undefined") return;
+    sessionMatters = true;
+    const request = capture();
+    if (request.through <= activeThrough) return;
+    const remaining = lastFlush + throttleMs - Date.now();
+    if (remaining <= 0) {
+      cancelTrailing();
+      void submit(request)?.catch(() => undefined);
+      return;
+    }
+    trailing = request;
+    timer ??= setTimeout(() => {
+      const pending = trailing;
+      cancelTrailing();
+      if (pending && !stopped) void submit(pending)?.catch(() => undefined);
+    }, remaining);
   };
 
   const flushOnUnload = (): void => {
-    if (!sessionMatters || typeof window === "undefined") return;
-    const tail: ReplayChunk[] = [];
-    let bytes = 0;
+    if (stopped || !sessionMatters || typeof window === "undefined") return;
+    const { manifest } = capture();
+    const tail: WireChunk[] = [];
+    let bytes = encoder.encode(
+      JSON.stringify({ chunks: [], manifest }),
+    ).byteLength;
     for (let index = ring.length - 1; index >= 0; index -= 1) {
       const chunk = ring[index];
       if (chunk === undefined) continue;
-      const size = JSON.stringify(chunk).length;
-      if (tail.length > 0 && bytes + size > maxTailBytes) break;
-      tail.unshift(chunk);
+      const wire = toWire(chunk);
+      const size =
+        encoder.encode(JSON.stringify(wire)).byteLength + (tail.length ? 1 : 0);
+      if (bytes + size > maxTailBytes) break;
+      tail.unshift(wire);
       bytes += size;
     }
     if (tail.length === 0) return;
     void doFetch(options.endpoint, {
       body: JSON.stringify({
-        chunks: tail.map(toWire),
-        manifest: recorder.manifest(),
+        chunks: tail,
+        manifest,
       }),
       headers: { "content-type": "application/json" },
       keepalive: true,
@@ -719,6 +771,12 @@ export const createReplayController = (
     flushOnUnload,
     flushThrottled,
     getReplayId: () => recorder.replayId,
-    stop: () => recorder.stop(),
+    stop: async () => {
+      stopped = true;
+      cancelTrailing();
+      queued = undefined;
+      await recorder.stop();
+      ring.length = 0;
+    },
   };
 };

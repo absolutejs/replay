@@ -13,6 +13,7 @@ import {
   type ReplayEvent,
   type RrwebRecord,
   type RrwebReplayerConstructor,
+  replayIncidentWindow,
   trimToFirstSnapshot,
 } from "../src/index";
 
@@ -541,5 +542,112 @@ describe("trimToFirstSnapshot", () => {
   test("returns input unchanged when no FullSnapshot exists", () => {
     const events = [event(1), event(2)];
     expect(trimToFirstSnapshot(events)).toEqual(events);
+  });
+});
+
+describe("incident recording", () => {
+  const fixture = (
+    overrides: Partial<Parameters<typeof createReplayController>[0]> = {},
+  ) => {
+    const { record, state } = fakeRecorder();
+    const times: number[][] = [];
+    const controller = createReplayController({
+      endpoint: "/replay",
+      project: "test",
+      recorder: { record },
+      fetch: async (_, init) => {
+        const body = new Response(init?.body);
+        const decoded = new Headers(init?.headers).has("content-encoding")
+          ? new Response(
+              body.body!.pipeThrough(new DecompressionStream("gzip")),
+            )
+          : body;
+        const data = (await decoded.json()) as { chunks: ReplayChunk[] };
+        times.push(
+          data.chunks.flatMap((chunk) => chunk.events.map((e) => e.timestamp)),
+        );
+        return new Response(null, { status: 204 });
+      },
+      ...overrides,
+    });
+    return {
+      times,
+      controller,
+      emit: (t: number) => state.emit!(event(t)),
+      state,
+    };
+  };
+
+  test("racing reports capture the latest requested sequence exactly once", async () => {
+    const { times, controller, emit } = fixture();
+    emit(1);
+    const a = controller.flush();
+    emit(2);
+    const b = controller.flush();
+    emit(3);
+    const c = controller.flush();
+    emit(4);
+    await Promise.all([a, b, c]);
+    expect(times).toEqual([[1], [2, 3]]);
+    await controller.stop();
+  });
+  test("throttled signals coalesce through the last signal only", async () => {
+    const { times, controller, emit } = fixture({ flushThrottleMs: 60 });
+    emit(1);
+    controller.flushThrottled();
+    emit(2);
+    controller.flushThrottled();
+    emit(3);
+    controller.flushThrottled();
+    emit(4);
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(times).toEqual([[1], [2, 3]]);
+    await controller.stop();
+  });
+  test("stop cancels pending auto-uploads and unload", async () => {
+    const { times, controller, emit } = fixture({ flushThrottleMs: 50 });
+    await controller.flush();
+    emit(1);
+    controller.flushThrottled();
+    await controller.stop();
+    controller.flushOnUnload();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(times).toEqual([]);
+  });
+  test("unload seals open events only after a report and counts UTF-8 bytes", async () => {
+    const bodies: string[] = [];
+    const { controller, emit, state } = fixture({
+      maxTailBytes: 600,
+      fetch: async (_, init) => {
+        if (init?.keepalive) bodies.push(String(init.body));
+        return new Response(null, { status: 204 });
+      },
+    });
+    emit(1);
+    controller.flushOnUnload();
+    expect(bodies).toHaveLength(0);
+    await controller.flush();
+    emit(2);
+    controller.flushOnUnload();
+    expect(JSON.parse(bodies[0]!).chunks[0].events[0].timestamp).toBe(2);
+    state.emit!({ ...event(3), data: "界".repeat(170) });
+    controller.flushOnUnload();
+    expect(bodies).toHaveLength(1);
+    await controller.stop();
+  });
+
+  test("only activity near an incident with a preceding snapshot offers a jump", () => {
+    const events = [event(0), { ...event(1000), type: 2 }, event(50000)];
+    expect(replayIncidentWindow(events, 100).status).toBe("starts-later");
+    expect(replayIncidentWindow(events, 30000)).toEqual({
+      durationMs: 49000,
+      playFromMs: null,
+      status: "quiet",
+    });
+    expect(replayIncidentWindow(events, 50000).playFromMs).toBe(39000);
+    expect(replayIncidentWindow(events, 50001).status).toBe("ends-earlier");
+    expect(replayIncidentWindow(events, 70000).playFromMs).toBeNull();
+    expect(replayIncidentWindow([event(20)], 20).status).toBe("no-snapshot");
+    expect(replayIncidentWindow([]).durationMs).toBe(0);
   });
 });

@@ -124,3 +124,15 @@ still lose unconfirmed chunks.
 
 BSL-1.1 with a named carveout against hosted session-replay / observability
 SaaS (LogRocket, FullStory, Sentry Replay, Datadog). See `LICENSE`.
+
+### Incident playback
+
+Concurrent reports share one upload. A newer report during an upload queues the
+newly sealed events. Automatic reports during the cooldown share one delayed
+flush through the latest signal. Stopping cancels pending work. Unload sends
+whole chunks within the UTF-8 keepalive budget, including the manifest.
+
+Use `replayIncidentWindow(events, incidentAt)` from `@absolutejs/replay/player`
+with an epoch time in milliseconds. It returns the trimmed duration, a nullable
+playback offset with ten seconds of context and a status. Nearby events indicate
+activity only. Check storage completeness separately for missing sequences.

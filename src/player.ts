@@ -164,3 +164,46 @@ export const createReplayPlayer = async (
     play: (timeOffset) => replayer.play(timeOffset),
   };
 };
+
+/** Locate events near an incident on the same trimmed timeline as the player.
+ * An idle interval alone cannot establish that events were lost. */
+export const replayIncidentWindow = (
+  events: ReplayEvent[],
+  incidentAt?: number,
+) => {
+  const timeline = trimToFirstSnapshot(events);
+  let start = Infinity;
+  let end = -Infinity;
+  let firstSnapshot = Infinity;
+  let nearest = Infinity;
+  const radiusMs = 10000;
+  for (const { timestamp, type } of timeline) {
+    if (!Number.isFinite(timestamp)) continue;
+    start = Math.min(start, timestamp);
+    end = Math.max(end, timestamp);
+    if (type === RRWEB_FULL_SNAPSHOT)
+      firstSnapshot = Math.min(firstSnapshot, timestamp);
+    if (incidentAt !== undefined)
+      nearest = Math.min(nearest, Math.abs(timestamp - incidentAt));
+  }
+  const durationMs = Math.max(0, end - start);
+  const status =
+    incidentAt === undefined || !Number.isFinite(incidentAt)
+      ? "unspecified"
+      : !Number.isFinite(firstSnapshot)
+        ? "no-snapshot"
+        : incidentAt < firstSnapshot
+          ? "starts-later"
+          : incidentAt > end
+            ? "ends-earlier"
+            : nearest > radiusMs
+              ? "quiet"
+              : "nearby";
+  const playFromMs =
+    incidentAt !== undefined &&
+    incidentAt >= firstSnapshot &&
+    nearest <= radiusMs
+      ? Math.max(0, Math.min(end, incidentAt) - start - radiusMs)
+      : null;
+  return { durationMs, playFromMs, status } as const;
+};
