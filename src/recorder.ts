@@ -125,8 +125,14 @@ export type ChunkUpload = (chunk: ReplayChunk) => void | Promise<void>;
 
 export type RecorderOptions = {
   project: string;
-  /** Called for each chunk as it's flushed. */
+  /** Called for each chunk as it's flushed. A chunk whose upload rejects
+   *  stays queued and is retried with backoff; storage is
+   *  idempotent on (replayId, seq), so a retry of a chunk that was in fact
+   *  stored is skipped. */
   upload: ChunkUpload;
+  /** Failed chunks kept for retry; past this the oldest is dropped.
+   *  Default 20. */
+  maxPendingChunks?: number;
   /** Override the generated session id. */
   replayId?: string;
   release?: string;
@@ -188,6 +194,9 @@ export type Recorder = {
   stop: () => Promise<void>;
 };
 
+/* The longest wait between retries of a failed chunk upload. */
+const RETRY_MAX_MS = 60_000;
+
 export const createRecorder = (options: RecorderOptions): Recorder => {
   const replayId = options.replayId ?? newId();
   const clock = options.clock ?? Date.now;
@@ -222,6 +231,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   const chunkIntervalMs = options.chunkIntervalMs ?? 5000;
   const checkoutEveryNms = options.checkoutEveryNms ?? 60_000;
   const onError = options.onError ?? (() => {});
+  const maxPendingChunks = Math.max(1, options.maxPendingChunks ?? 20);
 
   let buffer: ReplayEvent[] = [];
   let seq = options.seqStart ?? 0;
@@ -248,8 +258,46 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
   };
 
-  const flush = async (): Promise<void> => {
-    if (buffer.length === 0) return;
+  /* Chunks whose upload failed, by seq, retried after a backoff. Storage is
+   * keyed by (replayId, seq), so order on the wire doesn't matter. */
+  const retry: ReplayChunk[] = [];
+  let failures = 0;
+  let retryAt = 0;
+  let retrying = false;
+  const upload = async (chunk: ReplayChunk): Promise<boolean> => {
+    try {
+      await options.upload(chunk);
+    } catch (error) {
+      onError(error);
+      failures += 1;
+      retryAt =
+        clock() + Math.min(chunkIntervalMs * 2 ** (failures - 1), RETRY_MAX_MS);
+      retry.push(chunk);
+      retry.sort((left, right) => left.seq - right.seq);
+      if (retry.length > maxPendingChunks) retry.shift();
+      return false;
+    }
+    failures = 0;
+    return true;
+  };
+  const retryFailed = async (force: boolean): Promise<void> => {
+    if (retrying || retry.length === 0 || (!force && clock() < retryAt)) return;
+    retrying = true;
+    try {
+      while (retry.length > 0) {
+        const chunk = retry.shift()!;
+        if (!(await upload(chunk))) break;
+      }
+    } finally {
+      retrying = false;
+    }
+  };
+
+  const flush = async (force = false): Promise<void> => {
+    if (buffer.length === 0) {
+      await retryFailed(force);
+      return;
+    }
     const events = buffer;
     buffer = [];
     const chunk: ReplayChunk = {
@@ -261,11 +309,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       to: events[events.length - 1]!.timestamp,
     };
     chunkCount += 1;
-    try {
-      await options.upload(chunk);
-    } catch (error) {
-      onError(error);
-    }
+    if (await upload(chunk)) await retryFailed(force);
   };
 
   const emit = (event: ReplayEvent): void => {
@@ -329,7 +373,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   (timer as { unref?: () => void }).unref?.();
 
   return {
-    flush,
+    flush: () => flush(true),
     manifest: () =>
       baseManifest(chunkCount, Math.max(0, lastTimestamp - startedAt)),
     replayId,
@@ -343,7 +387,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
           onError(error);
         }
       }
-      await flush();
+      await flush(true);
     },
   };
 };

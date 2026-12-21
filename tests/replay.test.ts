@@ -651,3 +651,62 @@ describe("incident recording", () => {
     expect(replayIncidentWindow([]).durationMs).toBe(0);
   });
 });
+
+describe("createRecorder failed uploads", () => {
+  test("failed chunks are retried with the same seq after a backoff", async () => {
+    const { record, state } = fakeRecorder();
+    let now = 0;
+    let down = true;
+    const sent: number[] = [];
+    const errors: unknown[] = [];
+    const recorder = createRecorder({
+      chunkIntervalMs: 1_000,
+      chunkMaxEvents: 1,
+      clock: () => now,
+      onError: (error) => errors.push(error),
+      project: "web",
+      record,
+      upload: async (chunk) => {
+        if (down) throw new Error("ingest down");
+        sent.push(chunk.seq);
+      },
+    });
+    state.emit!(event(10));
+    await Bun.sleep(0);
+    state.emit!(event(20));
+    await Bun.sleep(0);
+    expect(errors).toHaveLength(2);
+    down = false;
+    // A new chunk still goes out at once; the failed ones wait out the backoff.
+    state.emit!(event(30));
+    await Bun.sleep(0);
+    expect(sent).toEqual([2]);
+    now = 1_500;
+    await recorder.flush();
+    expect(sent).toEqual([2, 0, 1]);
+    await recorder.stop();
+  });
+
+  test("the retry queue is bounded", async () => {
+    const { record, state } = fakeRecorder();
+    let down = true;
+    const sent: number[] = [];
+    const recorder = createRecorder({
+      chunkMaxEvents: 1,
+      maxPendingChunks: 2,
+      project: "web",
+      record,
+      upload: async (chunk) => {
+        if (down) throw new Error("ingest down");
+        sent.push(chunk.seq);
+      },
+    });
+    for (const at of [10, 20, 30, 40]) {
+      state.emit!(event(at));
+      await Bun.sleep(0);
+    }
+    down = false;
+    await recorder.stop();
+    expect(sent).toEqual([2, 3]);
+  });
+});
