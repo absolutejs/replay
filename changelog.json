@@ -5,6 +5,23 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Replay says what it couldn't deliver, and has health checks. A chunk dropped after its uploads kept failing (maxPendingChunks), or a chunk the controller asked to send that the ring evicted before it got through, is counted on the next chunk as `dropped` (evicting plain context isn't). `findReplayGaps(chunks)` lists missing chunk numbers and what the browser dropped. New `@absolutejs/replay/health`: `watchReplayStore` and `recordReplayChunk` feed `replay_storage` (store failures, classified; refused credentials and missing tables fail at once) and `replay_dropped` (warns only); `replayFailure(kind)` lets an adapter name its failure. `@absolutejs/health` is an optional peer.",
+					"symbols": [
+						"ReplayChunk",
+						"WireChunk",
+						"findReplayGaps",
+						"ReplayGaps",
+						"createReplayHealthChecks"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.7.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "createRecorder dropped a chunk whose upload failed, leaving a gap in the replay. A failed chunk now stays queued (up to maxPendingChunks, default 20) and is retried with backoff, from chunkIntervalMs doubling to 60 s, on the next flush. It keeps its seq, so storage, idempotent on (replayId, seq), skips one that was in fact stored. An explicit flush() or stop() retries at once",
 					"symbols": [

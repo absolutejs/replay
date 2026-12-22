@@ -15,6 +15,7 @@ import {
   type RrwebReplayerConstructor,
   replayIncidentWindow,
   trimToFirstSnapshot,
+  findReplayGaps,
 } from "../src/index";
 
 const event = (timestamp: number): ReplayEvent => ({
@@ -39,6 +40,35 @@ const fakeRecorder = () => {
   };
   return { record, state };
 };
+
+const chunkOf = ({
+  dropped,
+  seq,
+}: {
+  dropped?: number;
+  seq: number;
+}): ReplayChunk => ({
+  events: [],
+  from: seq,
+  project: "web",
+  replayId: "r",
+  seq,
+  to: seq,
+  ...(dropped === undefined ? {} : { dropped }),
+});
+
+describe("replay gaps", () => {
+  test("say which chunks are missing, and which the browser dropped", () => {
+    expect(findReplayGaps([])).toEqual({ droppedInBrowser: 0, missing: [] });
+    expect(
+      findReplayGaps([
+        chunkOf({ seq: 5 }),
+        chunkOf({ dropped: 2, seq: 8 }),
+        chunkOf({ seq: 4 }),
+      ]),
+    ).toEqual({ droppedInBrowser: 2, missing: [6, 7] });
+  });
+});
 
 describe("recorder bundle", () => {
   test("keeps the lazy rrweb recorder chunk below the full-player bundle", async () => {
@@ -319,6 +349,46 @@ describe("createReplayController", () => {
     await controller.flush();
     await controller.flush();
     expect(requests).toBe(1);
+  });
+
+  test("a requested chunk evicted before it got through is reported; context is not", async () => {
+    const { record, state } = fakeRecorder();
+    let healthy = false;
+    const posted: { dropped?: number; seq: number }[] = [];
+    const controller = createReplayController({
+      endpoint: "/ingest/replay",
+      fetch: async (_url, init) => {
+        if (!healthy) return new Response(null, { status: 400 });
+        const raw = new Uint8Array(
+          await new Response(init?.body ?? null).arrayBuffer(),
+        );
+        const gzip =
+          new Headers(init?.headers).get("content-encoding") === "gzip";
+        const body = JSON.parse(
+          new TextDecoder().decode(gzip ? Bun.gunzipSync(raw) : raw),
+        ) as { chunks: { dropped?: number; seq: number }[] };
+        for (const chunk of body.chunks)
+          posted.push({
+            seq: chunk.seq,
+            ...(chunk.dropped === undefined ? {} : { dropped: chunk.dropped }),
+          });
+        return new Response(null, { status: 204 });
+      },
+      maxRingChunks: 2,
+      project: "web",
+      recorder: { chunkMaxEvents: 1, record },
+    });
+    state.emit!(event(1));
+    state.emit!(event(2));
+    await controller.flush(); // asks for 0 and 1, which fail
+    // 0 and 1 are evicted though asked for; 2 is evicted as plain context.
+    for (const at of [3, 4, 5]) state.emit!(event(at));
+    healthy = true;
+    await controller.flush();
+    expect(posted).toEqual([
+      { dropped: 1, seq: 3 },
+      { dropped: 1, seq: 4 },
+    ]);
   });
 
   test("retains failed chunks and retries them on the next flush", async () => {
@@ -708,5 +778,41 @@ describe("createRecorder failed uploads", () => {
     down = false;
     await recorder.stop();
     expect(sent).toEqual([2, 3]);
+  });
+
+  test("dropped chunks are reported once, by the next chunk", async () => {
+    const { record, state } = fakeRecorder();
+    let down = true;
+    const sent: { dropped?: number; seq: number }[] = [];
+    const recorder = createRecorder({
+      chunkMaxEvents: 1,
+      maxPendingChunks: 1,
+      project: "web",
+      record,
+      upload: async (chunk) => {
+        if (down) throw new Error("ingest down");
+        sent.push({
+          seq: chunk.seq,
+          ...(chunk.dropped === undefined ? {} : { dropped: chunk.dropped }),
+        });
+      },
+    });
+    // 0 is dropped; 2 carries that and is dropped too, taking its count along.
+    for (const at of [10, 20, 30, 40]) {
+      state.emit!(event(at));
+      await Bun.sleep(0);
+    }
+    down = false;
+    state.emit!(event(50));
+    await Bun.sleep(0);
+    await recorder.stop();
+    expect(sent).toEqual([
+      { dropped: 2, seq: 4 },
+      { dropped: 1, seq: 3 },
+    ]);
+    expect(findReplayGaps(sent.map((each) => chunkOf(each)))).toEqual({
+      droppedInBrowser: 3,
+      missing: [],
+    });
   });
 });

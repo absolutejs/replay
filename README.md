@@ -105,11 +105,50 @@ createReplayController(options) => ReplayController
 //            persistSessionKey?, acknowledgeAccepted? (false), recorder?, fetch?
 
 assembleReplay(chunks) => ReplayEvent[]              // sort by seq, flatten
+findReplayGaps(chunks) => { missing, droppedInBrowser } // say a replay is incomplete
 createReplayPlayer({ target, events, Replayer?, autoplay?, speed? }) => Promise<ReplayPlayer>
 ```
 
 SSR-safe: imported without a DOM, `createRecorder` returns a no-op handle (with
 a valid `replayId`/`manifest`).
+
+## What couldn't be delivered
+
+A chunk whose upload keeps failing is retried with backoff, up to
+`maxPendingChunks` (default 20); past that the oldest is dropped. With
+`createReplayController`, evicting old context from the ring loses nothing,
+but a chunk a flush asked to send that is evicted before it got through is
+lost. Either way the next chunk recorded carries `dropped: n`, so the server
+knows a gap is the browser's. `findReplayGaps(chunks)` lists the chunk numbers
+missing between the first and last stored chunk, so a viewer can say a replay
+is incomplete instead of playing it with jumps.
+
+## Health
+
+`@absolutejs/replay/health` has checks for the server that keeps chunks, for
+`@absolutejs/health`. Wrap the store with `watchReplayStore(store)` and call
+`recordReplayChunk(chunk)` for each chunk you accept.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import {
+  createReplayHealthChecks,
+  recordReplayChunk,
+  watchReplayStore,
+} from "@absolutejs/replay/health";
+
+const store = watchReplayStore(createReplayStore(db));
+const checker = createHealthChecker({ checks: createReplayHealthChecks() });
+```
+
+| Check            | Warns                                                                    | Fails                                                                               |
+| ---------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `replay_storage` | a store call failed in the last 15 minutes                               | 3 in a row or half of at least 5; at once for refused credentials or missing tables |
+| `replay_dropped` | browsers say they dropped 10% of at least 20 chunks (`warnDroppedShare`) | never: browsers can say anything                                                    |
+
+Messages name calls, outcome kinds and counts only: never a session, page or
+recorded event. An adapter can throw `replayFailure(kind)` (or set a
+`replayFailure` property on its error) when only it knows what went wrong.
 
 ## Upload acknowledgments
 
