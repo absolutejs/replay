@@ -20,6 +20,35 @@ const loadRrwebReplayer = async (): Promise<RrwebReplayerConstructor> => {
 export const assembleReplay = (chunks: ReplayChunk[]): ReplayEvent[] =>
   [...chunks].sort((a, b) => a.seq - b.seq).flatMap((chunk) => chunk.events);
 
+export type ReplayGaps = {
+  /** Chunk numbers missing between the first and last stored chunk. */
+  missing: number[];
+  /** How many chunks the browser said it dropped. Those are the browser's
+   *  doing; anything else missing was lost after it was sent. */
+  droppedInBrowser: number;
+};
+
+/** What is missing from a session's chunks, so a viewer can say a replay is
+ *  incomplete instead of playing it with jumps. Chunks lost after the last
+ *  stored one can't be known. */
+export const findReplayGaps = (chunks: readonly ReplayChunk[]): ReplayGaps => {
+  const seen = new Set(chunks.map((chunk) => chunk.seq));
+  const missing: number[] = [];
+  if (seen.size > 0) {
+    const first = Math.min(...seen);
+    const last = Math.max(...seen);
+    for (let seq = first + 1; seq < last; seq += 1)
+      if (!seen.has(seq)) missing.push(seq);
+  }
+  return {
+    droppedInBrowser: chunks.reduce(
+      (sum, chunk) => sum + (chunk.dropped ?? 0),
+      0,
+    ),
+    missing,
+  };
+};
+
 export type ReplayPlayerOptions = {
   /** Element to mount the replay into. */
   target: Element;

@@ -77,6 +77,10 @@ export type ReplayChunk = {
   /** Last event timestamp in this chunk. */
   to: number;
   events: ReplayEvent[];
+  /** Chunks this recorder threw away before this one because their uploads
+   *  kept failing (`maxPendingChunks`), so the server knows a gap is the
+   *  browser's and not its own. Absent when nothing was dropped. */
+  dropped?: number;
 };
 
 /** Session-level metadata — pair with the chunk keys to locate a replay. */
@@ -261,6 +265,8 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   /* Chunks whose upload failed, by seq, retried after a backoff. Storage is
    * keyed by (replayId, seq), so order on the wire doesn't matter. */
   const retry: ReplayChunk[] = [];
+  // Dropped chunks not yet reported; the next new chunk carries the count.
+  let unreportedDropped = 0;
   let failures = 0;
   let retryAt = 0;
   let retrying = false;
@@ -274,7 +280,11 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
         clock() + Math.min(chunkIntervalMs * 2 ** (failures - 1), RETRY_MAX_MS);
       retry.push(chunk);
       retry.sort((left, right) => left.seq - right.seq);
-      if (retry.length > maxPendingChunks) retry.shift();
+      if (retry.length > maxPendingChunks) {
+        const lost = retry.shift();
+        // A dropped chunk takes the count it carried with it.
+        if (lost) unreportedDropped += 1 + (lost.dropped ?? 0);
+      }
       return false;
     }
     failures = 0;
@@ -307,7 +317,9 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       replayId,
       seq: seq++,
       to: events[events.length - 1]!.timestamp,
+      ...(unreportedDropped > 0 ? { dropped: unreportedDropped } : {}),
     };
+    unreportedDropped = 0;
     chunkCount += 1;
     if (await upload(chunk)) await retryFailed(force);
   };
@@ -412,7 +424,10 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
 // =============================================================================
 
 /** The per-chunk wire shape (the manifest carries replayId/project). */
-export type WireChunk = Pick<ReplayChunk, "events" | "from" | "seq" | "to">;
+export type WireChunk = Pick<
+  ReplayChunk,
+  "dropped" | "events" | "from" | "seq" | "to"
+>;
 
 type EncodedBody = { body: BodyInit; gzip: boolean };
 export type ReplayFetch = (
@@ -537,6 +552,7 @@ const toWire = (chunk: ReplayChunk): WireChunk => ({
   from: chunk.from,
   seq: chunk.seq,
   to: chunk.to,
+  ...(chunk.dropped === undefined ? {} : { dropped: chunk.dropped }),
 });
 
 // Group chunks into size-bounded batches so no single POST exceeds a gateway
@@ -619,11 +635,25 @@ export const createReplayController = (
       ? readPersistedSession(persistKey)
       : null;
 
+  // The ring is a rolling window, so evicting context nobody asked for loses
+  // nothing. A chunk a flush asked to send that is evicted before it got
+  // through is lost: the next chunk recorded says so.
+  let requestedThrough = -1;
+  let unreportedDropped = 0;
   const recorder = createRecorder({
     project: options.project,
     upload: (chunk) => {
+      if (unreportedDropped > 0) {
+        chunk.dropped = (chunk.dropped ?? 0) + unreportedDropped;
+        unreportedDropped = 0;
+      }
       ring.push(chunk);
-      while (ring.length > maxRing) ring.shift();
+      while (ring.length > maxRing) {
+        const evicted = ring.shift();
+        if (!evicted) break;
+        unreportedDropped +=
+          (evicted.dropped ?? 0) + (evicted.seq <= requestedThrough ? 1 : 0);
+      }
       if (persistKey !== undefined && typeof window !== "undefined") {
         writePersistedSession(persistKey, {
           nextSeq: chunk.seq + 1,
@@ -741,6 +771,7 @@ export const createReplayController = (
 
   const submit = (request: Capture) => {
     lastFlush = Date.now();
+    requestedThrough = Math.max(requestedThrough, request.through);
     if (request.through > activeThrough) {
       queued = request;
       activeFlush ??= drain();
