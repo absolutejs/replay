@@ -6,6 +6,16 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Ship offline replay diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.7.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Replay says what it couldn't deliver, and has health checks. A chunk dropped after its uploads kept failing (maxPendingChunks), or a chunk the controller asked to send that the ring evicted before it got through, is counted on the next chunk as `dropped` (evicting plain context isn't). `findReplayGaps(chunks)` lists missing chunk numbers and what the browser dropped. New `@absolutejs/replay/health`: `watchReplayStore` and `recordReplayChunk` feed `replay_storage` (store failures, classified; refused credentials and missing tables fail at once) and `replay_dropped` (warns only); `replayFailure(kind)` lets an adapter name its failure. `@absolutejs/health` is an optional peer.",
 					"symbols": [
 						"ReplayChunk",
