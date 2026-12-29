@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/replay",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Session replay for the AbsoluteJS observability stack. A tiny recorder that lazy-loads @rrweb/record, chunks DOM recordings, and uploads them via a pluggable transport (@absolutejs/blob), privacy-masking by default. Plus chunk assembly + a framework-agnostic player through the optional rrweb peer. Stamps a replayId for @absolutejs/beacon to cross-link errors to the exact session.",
   "repository": {
     "type": "git",
@@ -42,7 +42,8 @@
       "import": "./dist/manifest.js",
       "default": "./dist/manifest.js"
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./diagnostics": "./diagnostics.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -51,7 +52,8 @@
     "CHANGELOG.md",
     "README.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "diagnostics.mjs"
   ],
   "scripts": {
     "build": "rm -rf dist && bun build src/index.ts src/player.ts src/recorder.ts src/manifest.ts src/health.ts --outdir dist --root ./src --sourcemap --splitting --target=browser --external @absolutejs/manifest --external '@absolutejs/manifest/*' --external typebox --external 'typebox/*' --external rrweb --external 'rrweb/*' && tsc --project tsconfig.build.json && absolute-manifest emit",
@@ -95,7 +97,9 @@
     "@absolutejs/health": "0.7.0"
   },
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "dependencies": {
     "@absolutejs/manifest": "^0.10.0",
