@@ -234,7 +234,13 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   const chunkMaxEvents = options.chunkMaxEvents ?? 200;
   const chunkIntervalMs = options.chunkIntervalMs ?? 5000;
   const checkoutEveryNms = options.checkoutEveryNms ?? 60_000;
-  const onError = options.onError ?? (() => {});
+  const onError = (error: unknown) => {
+    try {
+      void Promise.resolve(options.onError?.(error)).catch(() => {});
+    } catch {
+      // An observer failure must not interrupt retry or teardown.
+    }
+  };
   const maxPendingChunks = Math.max(1, options.maxPendingChunks ?? 20);
 
   let buffer: ReplayEvent[] = [];
@@ -303,7 +309,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
   };
 
-  const flush = async (force = false): Promise<void> => {
+  const seal = async (force: boolean): Promise<void> => {
     if (buffer.length === 0) {
       await retryFailed(force);
       return;
@@ -324,7 +330,17 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     if (await upload(chunk)) await retryFailed(force);
   };
 
+  const active = new Set<Promise<void>>();
+  const flush = (force = false) => {
+    const task = seal(force);
+    active.add(task);
+    const done = () => active.delete(task);
+    void task.then(done, done);
+    return task;
+  };
+  let stopping: Promise<void> | undefined;
   const emit = (event: ReplayEvent): void => {
+    if (stopped) return;
     if (
       event.type === 2 &&
       !firstSnapshotObserved &&
@@ -389,17 +405,20 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     manifest: () =>
       baseManifest(chunkCount, Math.max(0, lastTimestamp - startedAt)),
     replayId,
-    stop: async () => {
+    stop: () => {
+      if (stopping) return stopping;
       stopped = true;
       clearInterval(timer);
-      if (stopFn !== undefined) {
-        try {
-          stopFn();
-        } catch (error) {
-          onError(error);
-        }
+      stopping = Promise.resolve().then(async () => {
+        await Promise.all(active);
+        await flush(true);
+      });
+      try {
+        stopFn?.();
+      } catch (error) {
+        onError(error);
       }
-      await flush(true);
+      return stopping;
     },
   };
 };
@@ -605,6 +624,8 @@ export const createReplayController = (
   options: ReplayControllerOptions,
 ): ReplayController => {
   const maxRing = options.maxRingChunks ?? RING_CHUNKS_DEFAULT;
+  if (!Number.isSafeInteger(maxRing) || maxRing < 1)
+    throw new RangeError("maxRingChunks must be a positive integer");
   const throttleMs = options.flushThrottleMs ?? FLUSH_THROTTLE_DEFAULT_MS;
   const maxBatchBytes = options.maxBatchBytes ?? BATCH_BYTES_DEFAULT;
   const maxTailBytes = options.maxTailBytes ?? TAIL_BYTES_DEFAULT;
