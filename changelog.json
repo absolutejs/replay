@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Review Replay recorder and controller lifecycles, masking, chunk sequences, playback inputs and health thresholds with Doctor.",
+					"symbols": [
+						"createRecorder"
+					]
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.7.3"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Wait for pending recorder uploads on stop, ignore late events, isolate error observers and validate the replay ring size.",
 					"symbols": [
